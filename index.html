@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Predictor LaLiga</title>
+<style>
+:root{--bg:#0e1512;--card:#17221d;--line:#2a3b32;--tx:#eef5f0;--mu:#93a89b;--ac:#4ade80;--dr:#facc15;--aw:#60a5fa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{margin:8px 0 0}h2{font-size:1.05rem;margin:0 0 10px}
+.mu{color:var(--mu);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+select,input,button{width:100%;padding:10px;border-radius:9px;border:1px solid var(--line);background:#0f1914;color:var(--tx);font:inherit}
+button{cursor:pointer}.main{background:var(--ac);color:#062b14;font-weight:700;margin-top:14px}
+.bar{display:flex;height:18px;border-radius:9px;overflow:hidden;margin:8px 0}
+.probs{display:grid;grid-template-columns:repeat(3,1fr);text-align:center}
+.probs b{font-size:1.5rem;display:block}
+table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid var(--line);text-align:center}
+td:first-child{text-align:left}
+.chip{display:inline-block;width:26px;text-align:center;border-radius:6px;margin-right:4px;color:#06120b;font-weight:700}
+.G{background:var(--ac)}.E{background:var(--dr)}.P{background:#f87171}
+.inj{display:flex;justify-content:space-between;gap:8px;margin-top:6px}.inj button{width:auto;padding:2px 10px}
+@media(max-width:520px){.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>⚽ Predictor LaLiga</h1>
+<p class="mu" id="status">Cargando datos…</p>
+
+<section class="card">
+  <div class="two">
+    <label>Local<select id="home"></select></label>
+    <label>Visitante<select id="away"></select></label>
+  </div>
+  <button class="main" id="go">Calcular predicción</button>
+</section>
+
+<section class="card">
+  <h2>🚑 Bajas (lesión o sanción)</h2>
+  <div class="two" id="injuries"></div>
+</section>
+
+<div id="out"></div>
+
+<section class="card">
+  <h2>🎯 ¿Cuánto acierta?</h2>
+  <p class="mu">Predice cada partido ya jugado de esta temporada usando solo los anteriores (sin bajas).</p>
+  <button id="bt">Probar el modelo</button><div id="btOut"></div>
+</section>
+
+<section class="card">
+  <h2>🔄 Datos</h2>
+  <p class="mu">Fuente: football-data.co.uk. Si falla la descarga, carga a mano los CSV "SP1" (temporada anterior y actual).</p>
+  <button id="reload">Volver a descargar</button>
+  <input type="file" id="files" accept=".csv" multiple style="margin-top:10px">
+</section>
+<p class="mu">Estimación estadística, no una garantía. Las probabilidades no aseguran ningún resultado.</p>
+</main>
+<script src="model.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = v => Math.round(v * 100) + '%';
+const fx = v => v === null ? '–' : v.toFixed(1);
+const day = d => d.toLocaleDateString('es-ES', { timeZone: 'UTC' });
+let all = [], season = [], model;
+
+let injuries = {};
+try { injuries = JSON.parse(localStorage.getItem('bajas')) || {}; } catch (e) {}
+const saveInj = () => { try { localStorage.setItem('bajas', JSON.stringify(injuries)); } catch (e) {} };
+
+function seasonStart(d) { return d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1; }
+
+function use(matches, note) {
+  all = matches.sort((a, b) => a.date - b.date);
+  if (!all.length) throw new Error('No hay partidos en los datos');
+  const last = all[all.length - 1].date, cur = seasonStart(last);
+  season = all.filter(m => seasonStart(m.date) === cur);
+  model = Model.fit(all, new Date());
+  const names = [...new Set(season.flatMap(m => [m.home, m.away]))].sort();
+  for (const id of ['home', 'away']) $(id).innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+  $('away').selectedIndex = Math.min(1, names.length - 1);
+  $('status').textContent = `${all.length} partidos cargados · último resultado: ${day(last)}${note ? ' · ' + note : ''}`;
+  $('out').innerHTML = $('btOut').innerHTML = '';
+  drawInjuries();
+}
+
+async function load(force) {
+  $('status').textContent = 'Cargando datos…';
+  try {
+    const data = await (await fetch('api.php' + (force ? '?force' : ''))).json();
+    const notes = [...data.errors];
+    if (data.seasons.some(s => s.stale)) notes.push('usando copia guardada, puede estar desfasada');
+    use(data.seasons.flatMap(s => Model.parseCSV(s.csv)), notes.join(' · '));
+  } catch (e) {
+    $('status').textContent = 'No se pudieron cargar los datos: ' + e.message + '. Puedes cargar los CSV abajo.';
+  }
+}
+
+function drawInjuries() {
+  $('injuries').innerHTML = ['home', 'away'].map(side => {
+    const team = $(side).value;
+    return `<div><strong>${esc(team)}</strong>
+      <input id="${side}Name" placeholder="Nombre del jugador">
+      <select id="${side}Role"><option value="ataque">Afecta al ataque</option><option value="defensa">Afecta a la defensa / portería</option></select>
+      <select id="${side}Level"><option value="clave">Clave</option><option value="titular" selected>Titular</option><option value="rotacion">Rotación</option></select>
+      <button data-add="${side}">Añadir baja</button>
+      ${(injuries[team] || []).map((p, i) => `<div class="inj"><span>${esc(p.name)} <span class="mu">${esc(p.level)} · ${esc(p.role)}</span></span><button data-del="${i}" data-side="${side}" aria-label="Quitar">✕</button></div>`).join('')}
+    </div>`;
+  }).join('');
+}
+
+$('injuries').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const side = b.dataset.add || b.dataset.side, team = $(side).value;
+  injuries[team] = injuries[team] || [];
+  if (b.dataset.add) {
+    const name = $(side + 'Name').value.trim(); if (!name) return;
+    injuries[team].push({ name, role: $(side + 'Role').value, level: $(side + 'Level').value });
+  } else injuries[team].splice(+b.dataset.del, 1);
+  saveInj(); drawInjuries(); $('out').innerHTML = '';
+});
+
+$('home').onchange = $('away').onchange = () => { drawInjuries(); $('out').innerHTML = ''; };
+
+$('go').onclick = () => {
+  const h = $('home').value, a = $('away').value;
+  if (!model || h === a) { $('out').innerHTML = '<p class="card">Elige dos equipos distintos.</p>'; return; }
+  const p = Model.predict(model, h, a, injuries[h], injuries[a]);
+  const sh = Model.teamStats(season, h, true), sa = Model.teamStats(season, a, false);
+  const row = (label, k) => `<tr><td>${label}</td><td>${fx(sh[k])}</td><td>${fx(sa[k])}</td></tr>`;
+  const chips = t => Model.form(season, t).map(m => `<span class="chip ${m.res}" title="${esc(m.home)} ${m.hg}-${m.ag} ${esc(m.away)}">${m.res}</span>`).join('');
+  const h2h = all.filter(m => (m.home === h && m.away === a) || (m.home === a && m.away === h)).reverse();
+  const few = [h, a].filter(t => all.filter(m => m.home === t || m.away === t).length < 20);
+  $('out').innerHTML = `
+  <section class="card"><h2>${esc(h)} vs ${esc(a)}</h2>
+    ${few.length ? `<p class="mu">⚠️ Pocos datos de ${few.map(esc).join(' y ')}: fiabilidad menor (típico en recién ascendidos).</p>` : ''}
+    <div class="bar"><div style="width:${p.win*100}%;background:var(--ac)"></div><div style="width:${p.draw*100}%;background:var(--dr)"></div><div style="width:${p.loss*100}%;background:var(--aw)"></div></div>
+    <div class="probs"><div><b>${pct(p.win)}</b>Gana local</div><div><b>${pct(p.draw)}</b>Empate</div><div><b>${pct(p.loss)}</b>Gana visitante</div></div>
+    <p>Goles esperados: <strong>${p.lh.toFixed(2)} – ${p.la.toFixed(2)}</strong><br>Más de 2,5 goles: <strong>${pct(p.over25)}</strong> · Marcan ambos: <strong>${pct(p.btts)}</strong></p>
+    <h2>Marcadores más probables</h2>
+    <table>${p.scores.map(s => `<tr><td>${s.i} - ${s.j}</td><td>${(s.p*100).toFixed(1)}%</td></tr>`).join('')}</table>
+  </section>
+  <section class="card"><h2>📊 Medias de esta temporada</h2>
+    <table><tr><th></th><th>${esc(h)} en casa (${sh.n})</th><th>${esc(a)} fuera (${sa.n})</th></tr>
+    ${row('Goles a favor','gf')}${row('Goles en contra','gc')}${row('Tiros','shots')}${row('A puerta','sot')}${row('Córners','corners')}${row('Amarillas','yellows')}</table>
+  </section>
+  <section class="card"><h2>📈 Últimos 5 (el más reciente primero)</h2>
+    <p>${esc(h)}<br>${chips(h)}</p><p>${esc(a)}<br>${chips(a)}</p>
+    <h2>Enfrentamientos en los datos cargados</h2>
+    ${h2h.length ? h2h.map(m => `<div>${day(m.date)}: ${esc(m.home)} ${m.hg}-${m.ag} ${esc(m.away)}</div>`).join('') : '<p class="mu">Ninguno.</p>'}
+  </section>`;
+};
+
+$('bt').onclick = () => {
+  if (!season.length) return;
+  const r = Model.backtest(all, new Date(Date.UTC(seasonStart(season[0].date), 6, 1)));
+  $('btOut').innerHTML = r ? `<p>Partidos evaluados: <strong>${r.n}</strong><br>
+    Acierto 1X2: <strong>${pct(r.accuracy)}</strong> (apostar siempre al local: ${pct(r.homeAccuracy)})<br>
+    Error Brier: <strong>${r.brier.toFixed(3)}</strong> frente a ${r.baseBrier.toFixed(3)} de la referencia simple (menor es mejor)</p>`
+    : '<p>Hacen falta al menos 100 partidos anteriores.</p>';
+};
+
+$('reload').onclick = () => load(true);
+$('files').onchange = async e => {
+  try {
+    const texts = await Promise.all([...e.target.files].map(f => f.text()));
+    use(texts.flatMap(t => Model.parseCSV(t)), 'cargado a mano');
+  } catch (err) { $('status').textContent = err.message; }
+};
+load();
+</script>
+</body>
+</html>
